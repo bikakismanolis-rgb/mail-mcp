@@ -351,6 +351,117 @@ async function resolveDestination(client: ImapFlow, destination: string) {
   return hit.path;
 }
 
+/** UIDs sent to the server in one command, to keep command lines short. */
+const UID_CHUNK = 500;
+
+/** The part of an IMAP client that moving needs, so tests can pass a fake. */
+export type MoveClient = {
+  search(query: SearchObject, options: { uid: true }): Promise<number[] | false | undefined>;
+  messageMove(range: number[], destination: string, options: { uid: true }): Promise<unknown>;
+  noop(): Promise<void>;
+};
+
+const nMessages = (n: number) => `${n} message${n === 1 ? "" : "s"}`;
+
+/** Which of `uids` are in the open folder right now. */
+async function uidsInFolder(client: MoveClient, uids: number[]): Promise<Set<number>> {
+  const present = new Set<number>();
+  for (let i = 0; i < uids.length; i += UID_CHUNK) {
+    const found = await client.search({ uid: uids.slice(i, i + UID_CHUNK).join(",") }, { uid: true });
+    // `false` means the search itself failed. Reading that as "nothing left"
+    // would report a move that never happened, so stop instead.
+    if (!Array.isArray(found)) {
+      throw new Error("the mail server did not answer when asked which messages are in the folder");
+    }
+    for (const uid of found) present.add(uid);
+  }
+  return present;
+}
+
+export type MoveOutcome = {
+  /** Distinct UIDs asked for. */
+  requested: number;
+  /** Confirmed gone from the folder after the move. */
+  moved: number[];
+  /** Not in the folder to begin with: a wrong UID, or moved already. */
+  notFound: number[];
+  /** Still in the folder after the move and one retry. */
+  notMoved: number[];
+  /** How many of them needed the second try. */
+  retried: number;
+  /** True if the server openly refused a move command (it answered NO). */
+  refused: boolean;
+};
+
+/**
+ * Moves messages out of the open folder, then checks which of them really
+ * left. A server can answer OK and move nothing (seen with Gmail), so its
+ * answer proves nothing on its own. Whatever is still there gets one more try
+ * before it is reported as not moved.
+ */
+export async function moveVerified(client: MoveClient, uids: number[], target: string): Promise<MoveOutcome> {
+  const unique = [...new Set(uids)];
+  const before = await uidsInFolder(client, unique);
+  const notFound = unique.filter((uid) => !before.has(uid));
+  let pending = unique.filter((uid) => before.has(uid));
+  let retried = 0;
+  let refused = false;
+  for (let attempt = 1; attempt <= 2 && pending.length > 0; attempt++) {
+    if (attempt === 2) {
+      retried = pending.length;
+      await client.noop(); // lets the server bring this session up to date first
+    }
+    for (let i = 0; i < pending.length; i += UID_CHUNK) {
+      // An OK proves nothing (the check below decides), but a refusal is worth reporting.
+      const res = await client.messageMove(pending.slice(i, i + UID_CHUNK), target, { uid: true });
+      if (res === false) refused = true;
+    }
+    let still: Set<number>;
+    try {
+      still = await uidsInFolder(client, pending);
+    } catch (err) {
+      throw new Error(
+        `the move to "${target}" was sent, but checking the result failed (${explainError(err)}). Search the folder to see what is left`,
+      );
+    }
+    pending = pending.filter((uid) => still.has(uid));
+  }
+  const left = new Set(pending);
+  return {
+    requested: unique.length,
+    moved: unique.filter((uid) => before.has(uid) && !left.has(uid)),
+    notFound,
+    notMoved: pending,
+    retried,
+    refused,
+  };
+}
+
+/**
+ * What a move tool answers. If messages were there and not one of them left,
+ * that is an error, never a success with a count.
+ */
+export function summarizeMove(o: MoveOutcome, folder: string, target: string) {
+  if (o.moved.length === 0 && o.notMoved.length > 0) {
+    const n = nMessages(o.notMoved.length);
+    throw new Error(
+      o.refused
+        ? `nothing moved: the server refused to move ${n} to "${target}", so they are all still in ${folder}. Check that the destination folder exists`
+        : `nothing moved: the server answered OK twice, but all ${n} are still in ${folder}. Try again in a few minutes`,
+    );
+  }
+  const problems: string[] = [];
+  if (o.notMoved.length) problems.push(`Still in ${folder}: ${nMessages(o.notMoved.length)} (notMoved), move them again`);
+  if (o.notFound.length) problems.push(`Not in ${folder} to begin with: ${nMessages(o.notFound.length)} (notFound)`);
+  return {
+    moved: o.moved.length,
+    ...(o.notMoved.length ? { notMoved: o.notMoved } : {}),
+    ...(o.notFound.length ? { notFound: o.notFound } : {}),
+    ...(o.retried ? { retried: o.retried } : {}),
+    ...(problems.length ? { warning: `${o.moved.length} of ${nMessages(o.requested)} moved. ${problems.join(". ")}.` } : {}),
+  };
+}
+
 export type MoveMatchingParams = {
   folder: string;
   /** Exact sender address, or "@domain" for every address at that domain. */
@@ -404,13 +515,13 @@ export async function moveMatching(account: Account, p: MoveMatchingParams) {
     if (p.dryRun || batch.length === 0) return result;
 
     const target = await resolveDestination(client, p.destination);
-    const uids = batch.map((m) => m.uid);
-    for (let i = 0; i < uids.length; i += 500) {
-      const res = await client.messageMove(uids.slice(i, i + 500), target, { uid: true });
-      if (!res) throw new Error(`move to "${target}" failed after ${result.moved} messages`);
-      result.moved += Math.min(500, uids.length - i);
-    }
-    return { ...result, destination: target };
+    const outcome = await moveVerified(client, batch.map((m) => m.uid), target);
+    return {
+      ...result,
+      ...summarizeMove(outcome, p.folder, target),
+      remaining: result.remaining + outcome.notMoved.length,
+      destination: target,
+    };
   });
 }
 
@@ -422,9 +533,9 @@ export async function moveEmails(
 ) {
   return withMailbox(account, folder, async (client) => {
     const target = await resolveDestination(client, destination);
-    const res = await client.messageMove(uids, target, { uid: true });
-    if (!res) throw new Error(`move to "${target}" failed`);
-    return { moved: uids.length, destination: target };
+    const outcome = await moveVerified(client, uids, target);
+    const { moved, ...details } = summarizeMove(outcome, folder, target);
+    return { moved, requested: outcome.requested, destination: target, ...details };
   });
 }
 
