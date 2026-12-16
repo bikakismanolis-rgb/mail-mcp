@@ -1,3 +1,4 @@
+import { identity, link, tenantConfig, unseal } from "../src/tenant.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { authorize, discovery, scope, selectYahoo, settings } from "../src/cloud.js";
 import { loadConfig } from "../src/config.js";
@@ -13,6 +14,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
   if (process.env.CLOUD_ENABLED !== "true") return reply(404, { error: "disabled" });
   try {
+    if (process.env.CLOUD_PROVIDER === "supabase") {
+      const t = tenantConfig();
+      const meta = "/.well-known/oauth-protected-resource/api/cloud";
+      const u = new URL(req.url ?? "/", t.resource);
+      if (req.method === "GET" && (u.searchParams.has("metadata") || u.pathname === meta))
+        return reply(200, { resource: t.resource, authorization_servers: [t.issuer],
+          scopes_supported: ["openid","email"], bearer_methods_supported: ["header"] });
+      if (req.method !== "POST") return reply(405, { error: "POST required" });
+      const who = await identity(t, req.headers.authorization, "mcp");
+      const data = who && await link(t, who.owner, "read", who.grant);
+      if (!who || !data) {
+        res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${t.origin}${meta}", scope="openid email"`);
+        return reply(401, { error: "unauthorized" });
+      }
+      const account = unseal(t, who.owner, data);
+      return serveMcp(req, res, { accounts: [account], allowSend: false, authToken: "" }, true);
+    }
+    if (process.env.CLOUD_PROVIDER && process.env.CLOUD_PROVIDER !== "introspection")
+      return reply(503, { error: "invalid provider" });
     const c = settings(process.env);
     const url = new URL(req.url ?? "/", c.resource);
     if (req.method === "GET" && (url.searchParams.has("metadata") ||

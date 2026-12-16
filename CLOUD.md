@@ -1,11 +1,83 @@
-# Mail MCP • Πιλοτική σύνδεση Yahoo
+# Mail MCP · Πιλοτική σύνδεση Yahoo με Supabase
+
+Το /api/cloud δίνει μόνο list_accounts και list_folders. Ένας προσκεκλημένος χρήστης
+συνδέει ένα Yahoo με την ίδια διεύθυνση που επαληθεύει στο Supabase Auth.
+Το OAuth συνδέει τον MCP client με το Mail MCP. Η πρόσβαση IMAP στο Yahoo
+χρησιμοποιεί κωδικό εφαρμογής που μπορεί να έχει ευρύτερες δυνατότητες από τα δύο εργαλεία.
+
+## Εγκατάσταση σε απομονωμένο περιβάλλον
+
+1. Σε ξεχωριστό έργο Supabase χωρίς άλλα δεδομένα, ενεργοποίησε ασύμμετρη υπογραφή ES256
+   ή RS256, email OTP με {{ .Token }} στο πρότυπο Magic Link και SMTP για τον παραλήπτη.
+   Πρόσθεσε τον χρήστη δοκιμής. Η φόρμα δεν δημιουργεί νέους χρήστες.
+2. Χρησιμοποίησε ξεχωριστό Vercel project με σταθερό HTTPS origin, χωρίς κοινές
+   μεταβλητές παραγωγής. Όρισε στο Supabase Site URL το origin και στο OAuth Server
+   το authorization path /api/link. Κράτησε το dynamic registration κλειστό.
+3. Δημιούργησε προκαθορισμένο OAuth client για authorization code με PKCE S256.
+   Αντίγραψε ακριβώς το callback από την οθόνη του συγκεκριμένου MCP client.
+   Χρησιμοποίησε το ίδιο client ID στο Supabase, στην εφαρμογή και στο ChatGPT.
+   Αν η επιφάνεια σύνδεσης δεν επιτρέπει προκαθορισμένο client, σταμάτησε τη δοκιμή εκεί.
+4. Εκτέλεσε μία φορά το [mail-cloud.sql](mail-cloud.sql). Πρόσθεσε τη ρύθμιση
+   αντικαθιστώντας τις δύο ενδεικτικές τιμές και ενεργοποίησε το public.mail_claims
+   ως Custom Access Token Hook στο Auth.
+
+```sql
+insert into mail_private.config(client_id,resource)
+values ('<oauth-client-uuid>', 'https://<test-domain>/api/cloud');
+```
+
+| Μεταβλητή στο Vercel | Τιμή |
+|---|---|
+| CLOUD_PROVIDER | supabase |
+| CLOUD_ORIGIN | HTTPS origin χωρίς τελική κάθετο |
+| MAILCLOUD_PROJECT | https://PROJECTREF.supabase.co |
+| MAILCLOUD_PUBLIC | sb_publishable_… |
+| MAILCLOUD_SECRET | sb_secret_… μόνο στον server |
+| MAILCLOUD_CLIENT | UUID του OAuth client |
+| MAILCLOUD_CALLBACK | Ακριβές HTTPS callback χωρίς query |
+| MAILCLOUD_KEY | 32 τυχαία bytes ως Base64, διατήρησε ασφαλές αντίγραφο εκτός βάσης |
+| CLOUD_ENABLED | true μετά την ολοκλήρωση της ρύθμισης |
+
+Μη χρησιμοποιήσεις τοπικά κλειδιά από άλλο project. Απόφυγε καταγραφή request bodies,
+authorization headers ή κωδικών. Χωρίς το MAILCLOUD_KEY οι συνδέσεις χρειάζονται εκ νέου καταχώριση.
+Το CLOUD_PROVIDER=supabase απενεργοποιεί το παλιό /api/mcp μαζί με τα rewrites του.
+Μη χρησιμοποιήσεις το src/local.ts για αυτήν την εγκατάσταση.
+
+## Έλεγχος πριν από χρήση
+
+- Τρέξε npm ci, npm run typecheck και npm test με Node 22 ή 24.
+- Επιβεβαίωσε 404 στο /mcp, 401 στο POST /api/cloud χωρίς token και δημόσια metadata
+  στο /.well-known/oauth-protected-resource/api/cloud. Έλεγξε συμβατότητα με το discovery του issuer.
+- Από το ChatGPT ξεκίνησε OAuth στο /api/cloud, επαλήθευσε τη διεύθυνση,
+  πρόσθεσε τον κωδικό εφαρμογής Yahoo και έγκρινε τον client. Έλεγξε τις αξιώσεις
+  aud, client_id και mail_grant χωρίς καταγραφή token. Δοκίμασε και ανανέωση token.
+- Περιορίσου στο πλήθος φακέλων και στην ύπαρξη INBOX. Δοκίμασε τον ίδιο λογαριασμό από
+  δεύτερη συσκευή. Ο συγχρονισμός ανάμεσα σε συσκευές εξαρτάται από τον client.
+- Στο /api/link επίλεξε αποσύνδεση. Έλεγξε απόρριψη του παλιού access token και
+  επιβεβαίωσε χωριστά ανάκληση του refresh token. Η διαγραφή της σύνδεσης δεν
+  ακυρώνει τον κωδικό εφαρμογής στον πάροχο Yahoo. Αν η ανάκληση OAuth αποτύχει,
+  μην επανασυνδεθείς πριν την ολοκληρώσεις στο Supabase.
+- Για προσωρινή διακοπή όρισε CLOUD_ENABLED=false και κάνε redeploy.
+
+Οι τοπικές δοκιμές χρησιμοποιούν εικονικό issuer, κλειδιά δοκιμών και PGlite.
+Δεν πιστοποιούν διαθεσιμότητα του OAuth σε συγκεκριμένο λογαριασμό ή συσκευή.
+Πριν από δημόσια χρήση χρειάζονται όρια αιτημάτων, έλεγχος ασφαλείας,
+διαχείριση αλλαγής κλειδιών και διαδικασία διαγραφής αντιγράφων ασφαλείας.
+
+[Supabase MCP](https://supabase.com/docs/guides/auth/oauth-server/mcp-authentication) ·
+[OAuth claims](https://supabase.com/docs/guides/auth/oauth-server/token-security) ·
+[OpenAI OAuth](https://developers.openai.com/plugins/build/auth)
+
+---
+
+## Εναλλακτική λειτουργία ενός χρήστη με CLOUD_PROVIDER=introspection
 
 Η νέα διαδρομή /api/cloud είναι απενεργοποιημένη από προεπιλογή.
 Επιτρέπει μόνο list_accounts και list_folders για ένα προκαθορισμένο Yahoo.
 Το /mcp και το /setup διατηρούν την προηγούμενη συμπεριφορά τους και παραμένουν
 ξεχωριστές διαδρομές με ευρύτερα δικαιώματα. Μην τις εκθέσεις σε κοινόχρηστη υπηρεσία.
 
-## Δοκιμή σε απομονωμένο περιβάλλον
+### Δοκιμή σε απομονωμένο περιβάλλον
 
 1. Εκτέλεσε npm ci, npm run typecheck και npm test με Node 22 ή 24.
 2. Χρησιμοποίησε ξεχωριστό deployment με δοκιμαστικό Yahoo, χωρίς δεδομένα παραγωγής.
