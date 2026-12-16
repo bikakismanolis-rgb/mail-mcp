@@ -1,3 +1,4 @@
+import { accountFor,config as isolatedConfig,scope as mailScope } from "../src/isolated.js";
 import { identity, link, tenantConfig, unseal } from "../src/tenant.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { authorize, discovery, scope, selectYahoo, settings } from "../src/cloud.js";
@@ -14,6 +15,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
   if (process.env.CLOUD_ENABLED !== "true") return reply(404, { error: "disabled" });
   try {
+    if (process.env.CLOUD_PROVIDER === "isolated") {
+      const t=isolatedConfig();
+      const meta="/.well-known/oauth-protected-resource/api/cloud";
+      const u=new URL(req.url??"/",t.resource);
+      if(req.method==="GET" && (u.searchParams.has("metadata") || u.pathname===meta))
+        return reply(200,{resource:t.resource,authorization_servers:[t.issuer],
+          scopes_supported:[mailScope],bearer_methods_supported:["header"]});
+      if(req.method!=="POST")return reply(405,{error:"POST required"});
+      const account=await accountFor(t,req.headers.authorization);
+      if(!account){
+        res.setHeader("WWW-Authenticate",`Bearer resource_metadata="${t.issuer}${meta}", scope="${mailScope}"`);
+        return reply(401,{error:"unauthorized"});
+      }
+      return serveMcp(req,res,{accounts:[account],allowSend:false,authToken:""},true);
+    }
     if (process.env.CLOUD_PROVIDER === "supabase") {
       const t = tenantConfig();
       const meta = "/.well-known/oauth-protected-resource/api/cloud";

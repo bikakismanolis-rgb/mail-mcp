@@ -58,7 +58,7 @@ export function yahoo(email: string, password: string) {
   return parseAccounts(JSON.stringify([{ id: "yahoo", provider: "yahoo", email, password }]))[0];
 }
 
-export function seal(c: Tenant, owner: string, email: string, password: string) {
+export function seal(c: Pick<Tenant, 'issuer'|'key'>, owner: string, email: string, password: string) {
   yahoo(email, password);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", c.key, iv);
@@ -66,7 +66,7 @@ export function seal(c: Tenant, owner: string, email: string, password: string) 
   const body = cipher.update(JSON.stringify([email,password]), "utf8");
   return Buffer.concat([iv, body, cipher.final(), cipher.getAuthTag()]).toString("base64");
 }
-export function unseal(c: Tenant, owner: string, value: string) {
+export function unseal(c: Pick<Tenant, 'issuer'|'key'>, owner: string, value: string) {
   const data = Buffer.from(value, "base64");
   const cipher = createDecipheriv("aes-256-gcm", c.key, data.subarray(0,12));
   cipher.setAAD(Buffer.from(c.issuer + "|" + owner + "|yahoo:v1"));

@@ -4,7 +4,7 @@ import { handleMcp } from "../src/http.js";
 export const config = { maxDuration: 120 };
 
 export default function handler(req: IncomingMessage, res: ServerResponse) {
-  if (process.env.CLOUD_PROVIDER === "supabase") {
+  if (["supabase","isolated"].includes(process.env.CLOUD_PROVIDER ?? "")) {
     res.writeHead(404);
     return res.end();
   }
