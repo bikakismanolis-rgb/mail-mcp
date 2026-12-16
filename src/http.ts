@@ -56,12 +56,19 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse) {
     return json(res, 500, { error: "server is not configured; check the deployment logs" });
   }
 
-  if (!sameSecret(presentedToken(req), config.authToken)) {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const setup = url.pathname.startsWith("/setup") || url.searchParams.has("setup");
+  const token = presentedToken(req);
+  const primary = sameSecret(token, config.authToken);
+  // Optional, header-only credential. Never grant setup access via this key.
+  const secondary = process.env.MCP_AUTH_TOKEN_OPENAI ?? "";
+  const openAI = !setup && /^Bearer /i.test(req.headers.authorization ?? "") &&
+    secondary.length >= 24 && sameSecret(token, secondary);
+  if (!primary && !openAI) {
     return json(res, 401, { error: "unauthorized" });
   }
 
-  const url = new URL(req.url ?? "/", "http://localhost");
-  if (url.pathname.startsWith("/setup") || url.searchParams.has("setup")) {
+  if (setup) {
     return handleSetup(req, res, config, url, () => readBody(req));
   }
 
