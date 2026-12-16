@@ -24,7 +24,7 @@ async function run(fn: () => Promise<unknown>) {
   }
 }
 
-export function buildServer(config: Config) {
+export function buildServer(config: Config, foldersOnly = false) {
   const server = new McpServer({ name: "mail-mcp", version: "0.1.0" });
   const ids = config.accounts.map((a) => a.id);
   const accountArg = z
@@ -92,6 +92,8 @@ export function buildServer(config: Config) {
     },
     ({ account }) => run(() => mail.listFolders(pick(account))),
   );
+
+  if (foldersOnly) return server;
 
   server.registerTool(
     "search_emails",

@@ -72,6 +72,10 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse) {
     return handleSetup(req, res, config, url, () => readBody(req));
   }
 
+  return serveMcp(req, res, config);
+}
+
+export async function serveMcp(req: IncomingMessage, res: ServerResponse, config: Config, foldersOnly = false) {
   if (req.method !== "POST") {
     res.setHeader("allow", "POST");
     return json(res, 405, {
@@ -88,7 +92,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse) {
     return json(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null });
   }
 
-  const server = buildServer(config);
+  const server = buildServer(config, foldersOnly);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
