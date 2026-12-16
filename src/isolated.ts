@@ -1,3 +1,4 @@
+import { poolCA } from "./pool-ca.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import postgres from "postgres";
 import { z } from "zod";
@@ -23,7 +24,7 @@ export const run:Run=async(op,p)=>{
   const password=process.env.MAIL_POOL_PASSWORD;
   if(!/^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(host) ||
      !/^mail_mcp_runtime\.[a-z]{20}$/.test(user) || !password) throw Error("Database unavailable");
-  sql??=postgres({host,port:6543,user,password,database:"postgres",ssl:{rejectUnauthorized:true},
+  sql??=postgres({host,port:6543,user,password,database:"postgres",ssl:{ca:poolCA,rejectUnauthorized:true},
     prepare:false,max:1,idle_timeout:10,connect_timeout:6,onnotice:()=>{}});
   const rows=await sql`select mail_mcp.run(${op},${JSON.stringify(p)}::jsonb) as result`;
   return rows[0].result;
