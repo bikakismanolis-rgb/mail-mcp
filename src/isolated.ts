@@ -11,8 +11,13 @@ const random=()=>randomBytes(32).toString("base64url");
 const hash=(s:string)=>createHash("sha256").update(s).digest("base64url");
 const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
 export type Run=(op:string,p:Record<string,string>)=>Promise<string|null>;
+export function checkPilot(env:NodeJS.ProcessEnv){
+  if(env.VERCEL_ENV!=="preview" || env.VERCEL_GIT_COMMIT_REF!=="codex/cloud-yahoo-folders")
+    throw Error("Outside approved preview");
+}
 let sql: ReturnType<typeof postgres> | undefined;
 export const run:Run=async(op,p)=>{
+  checkPilot(process.env);
   const host=process.env.MAIL_POOL_HOST??"";
   const user=process.env.MAIL_POOL_USER??"";
   const password=process.env.MAIL_POOL_PASSWORD;
@@ -24,6 +29,7 @@ export const run:Run=async(op,p)=>{
   return rows[0].result;
 };
 export function config(){
+  checkPilot(process.env);
   const url=new URL(process.env.CLOUD_ORIGIN??"");
   const key=Buffer.from(process.env.MAILCLOUD_KEY??"","base64");
   if(url.protocol!=="https:" || url.href!==url.origin+"/" || key.length!==32)

@@ -70,3 +70,12 @@ test("local OAuth lifecycle with simulated Yahoo, session refresh and revocation
  await revoke(second.refresh_token,run);
  assert.equal(await accountFor(c,"Bearer "+second.access_token,run),null);
 });
+
+import {checkPilot} from "../src/isolated.js";
+test("runtime secrets are used only on the approved Vercel Preview branch",()=>{
+ const pilot={VERCEL_ENV:"preview",VERCEL_GIT_COMMIT_REF:"codex/cloud-yahoo-folders"};
+ assert.doesNotThrow(()=>checkPilot(pilot));
+ assert.throws(()=>checkPilot({...pilot,VERCEL_ENV:"production"}));
+ assert.throws(()=>checkPilot({...pilot,VERCEL_GIT_COMMIT_REF:"main"}));
+ assert.throws(()=>checkPilot({}));
+});
